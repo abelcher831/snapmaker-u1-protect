@@ -1,0 +1,6 @@
+api:
+  listen: "127.0.0.1:1984"
+rtsp:
+  listen: ":8554"
+streams:
+  camera: rtsp://snapmaker-rtsp:8554/snapmaker

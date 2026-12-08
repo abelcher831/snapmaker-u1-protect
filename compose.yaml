@@ -1,0 +1,94 @@
+name: snapmaker-u1-protect
+x-camera-runtime: &camera-runtime
+  image: snapmaker-u1-camera-runtime:local
+  restart: unless-stopped
+  init: true
+  logging:
+    driver: json-file
+    options:
+      max-size: "5m"
+      max-file: "2"
+services:
+  snapmaker-cam-keepalive:
+    <<: *camera-runtime
+    environment:
+      PRINTER_IP: "${PRINTER_IP}"
+      PRINTER_TOKEN: "${PRINTER_TOKEN:?Set PRINTER_TOKEN in .env}"
+    command: ["python", "/opt/camera/keepalive.py"]
+  snapmaker-cam-encoder:
+    <<: *camera-runtime
+    build: ./camera
+    environment:
+      SNAPSHOT_URL: "http://${PRINTER_IP}:7125/server/files/camera/monitor.jpg"
+      RTSP_URL: "rtsp://snapmaker-rtsp:8554/snapmaker"
+    command: ["python", "/opt/camera/encoder.py"]
+    depends_on: [snapmaker-rtsp, snapmaker-cam-keepalive]
+  snapmaker-rtsp:
+    image: "${MEDIAMTX_IMAGE:-bluenviron/mediamtx:latest}"
+    restart: unless-stopped
+    environment:
+      MTX_RTSPTRANSPORTS: tcp
+  onvif-control:
+    image: "${BRIDGE_IMAGE:-ghcr.io/itsh-neumeier/ubirstp2onvif:latest}"
+    restart: unless-stopped
+    ports:
+      - "${ADMIN_BIND_IP}:${ADMIN_PORT:-18080}:8080"
+    environment:
+      PORT: "8080"
+      DATA_DIR: /data
+      APP_BASE_URL: "http://${ADMIN_BIND_IP}:${ADMIN_PORT:-18080}"
+      ADMIN_USERNAME: "${ADMIN_USERNAME:-admin}"
+      ADMIN_PASSWORD: "${ADMIN_PASSWORD:?Set ADMIN_PASSWORD in .env}"
+      ONVIF_DISCOVERY_ENABLED: "false"
+    volumes:
+      - onvif-data:/data
+  camera-snapmaker-u1:
+    profiles: [camera]
+    image: "${BRIDGE_IMAGE:-ghcr.io/itsh-neumeier/ubirstp2onvif:latest}"
+    restart: unless-stopped
+    environment:
+      APP_ROLE: worker
+      WORKER_STREAM_ID: "${STREAM_ID:-}"
+      PORT: "8080"
+      DATA_DIR: /data
+      APP_BASE_URL: "http://${CAMERA_IP}"
+      ADMIN_USERNAME: "${ADMIN_USERNAME:-admin}"
+      ADMIN_PASSWORD: "${ADMIN_PASSWORD:?Set ADMIN_PASSWORD in .env}"
+      ONVIF_USERNAME: onvif
+      ONVIF_DISCOVERY_ENABLED: "true"
+      ONVIF_DISCOVERY_PORT: "3702"
+      GO2RTC_RTSP_PORT: "8554"
+      GO2RTC_API_PORT: "1984"
+      GO2RTC_STREAM_NAME: camera
+      SNAPSHOT_URL: "http://${PRINTER_IP}:7125/server/files/camera/monitor.jpg"
+      CAMERA_MAC: "${CAMERA_MAC:-}"
+      CAMERA_PREFIX: "${CAMERA_PREFIX:-24}"
+    volumes:
+      - onvif-data:/data
+      - ./patches/routes.js:/app/apps/backend/dist/modules/onvif/routes.js:ro
+    networks:
+      default: {}
+      camera-lan:
+        ipv4_address: "${CAMERA_IP}"
+  go2rtc:
+    profiles: [camera]
+    image: "${GO2RTC_IMAGE:-alexxit/go2rtc:1.10.0}"
+    restart: unless-stopped
+    network_mode: "service:camera-snapmaker-u1"
+    depends_on: [camera-snapmaker-u1]
+    volumes:
+      - ./go2rtc/go2rtc.yaml:/config/go2rtc.yaml:ro
+  onvif-proxy:
+    profiles: [camera]
+    image: "${NGINX_IMAGE:-nginx:alpine}"
+    restart: unless-stopped
+    network_mode: "service:camera-snapmaker-u1"
+    depends_on: [camera-snapmaker-u1]
+    volumes:
+      - ./nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+volumes:
+  onvif-data:
+networks:
+  camera-lan:
+    external: true
+    name: "${LAN_NETWORK:-snapmaker-u1-protect-lan}"
